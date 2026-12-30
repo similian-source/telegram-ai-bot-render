@@ -41,31 +41,42 @@ telegram_app = Application.builder().token(TELEGRAM_TOKEN).updater(None).build()
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.effective_message.reply_text(
-        "Привет! Напиши сообщение — я отвечу. Команда /reset очищает контекст беседы."
+    message = update.effective_message
+    await message.reply_text(
+        "Привет! Напиши сообщение — я отвечу. Команда /reset очищает контекст беседы.",
+        business_connection_id=message.business_connection_id,
     )
 
 
 async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    history.pop(update.effective_chat.id, None)
-    await update.effective_message.reply_text("Контекст очищен.")
+    message = update.effective_message
+    history.pop((message.business_connection_id or "", update.effective_chat.id), None)
+    await message.reply_text(
+        "Контекст очищен.", business_connection_id=message.business_connection_id
+    )
 
 
 async def reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     chat_id = update.effective_chat.id
+    business_connection_id = message.business_connection_id
+    history_key = (business_connection_id or "", chat_id)
     text = (message.text or "").strip()
     if not text:
         return
     now = asyncio.get_running_loop().time()
-    if now - last_request.get(chat_id, 0) < MIN_INTERVAL_SECONDS:
-        await message.reply_text("Подожди пару секунд и отправь сообщение ещё раз.")
+    if now - last_request.get(history_key, 0) < MIN_INTERVAL_SECONDS:
+        await message.reply_text(
+            "Подожди пару секунд и отправь сообщение ещё раз.",
+            business_connection_id=business_connection_id,
+        )
         return
-    last_request[chat_id] = now
-    turns = history[chat_id]
+    last_request[history_key] = now
+    turns = history[history_key]
     turns.append({"role": "user", "content": text[:4000]})
     try:
-        await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+        if not business_connection_id:
+            await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
         response = await api_client.post(
             "/chat/completions",
             json={
@@ -82,12 +93,15 @@ async def reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if len(answer) > 4000:
             answer = answer[:3990] + "…"
         turns.append({"role": "assistant", "content": answer})
-        await message.reply_text(answer)
+        await message.reply_text(answer, business_connection_id=business_connection_id)
     except Exception:
         log.exception("Reply failed for chat %s", chat_id)
         if turns and turns[-1].get("role") == "user":
             turns.pop()
-        await message.reply_text("Сейчас не получилось ответить. Возможно, исчерпан лимит бесплатной модели.")
+        await message.reply_text(
+            "Сейчас не получилось ответить. Возможно, исчерпан лимит бесплатной модели.",
+            business_connection_id=business_connection_id,
+        )
 
 
 telegram_app.add_handler(CommandHandler("start", start))
